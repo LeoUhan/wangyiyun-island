@@ -1,0 +1,46 @@
+
+    ObjC.import("Foundation");
+    function run() {
+      try {
+        const MR = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/");
+        MR.load;
+        const Req = $.NSClassFromString("MRNowPlayingRequest");
+        if (!Req) return JSON.stringify({ error: "no MRNowPlayingRequest" });
+
+        const out = { isPlaying: Req.localIsPlaying ? true : false };
+
+        const item = Req.localNowPlayingItem;
+        if (item && item.nowPlayingInfo) {
+          const d = item.nowPlayingInfo, e = d.keyEnumerator;
+          let k;
+          while ((k = e.nextObject) && !k.isNil()) {
+            const ks = ObjC.unwrap(k), v = d.objectForKey(k);
+            const key2 = ks.replace("kMRMediaRemoteNowPlayingInfo", "");
+            if (v && !v.isNil()) {
+              if (v.isKindOfClass($.NSDate)) out[key2] = v.timeIntervalSince1970;
+              else if (v.isKindOfClass($.NSNumber) || v.isKindOfClass($.NSString)) out[key2] = ObjC.unwrap(v);
+            }
+          }
+        }
+
+        // The source app behind the now-playing item (e.g. Apple Music, Spotify, or
+        // a browser/PWA for web players). Used to tell real audio apps from a random
+        // YouTube video or stream. parentApplicationBundleIdentifier is the real host
+        // for PWAs/helpers; fall back to bundleIdentifier.
+        const pp = Req.localNowPlayingPlayerPath;
+        if (pp && pp.client) {
+          const c = pp.client;
+          if (c.parentApplicationBundleIdentifier && !c.parentApplicationBundleIdentifier.isNil())
+            out.ParentBundle = ObjC.unwrap(c.parentApplicationBundleIdentifier);
+          if (c.bundleIdentifier && !c.bundleIdentifier.isNil())
+            out.Bundle = ObjC.unwrap(c.bundleIdentifier);
+          // PID of the client process: lets us run `ps` on the older `app_mode_loader`
+          // Chromium PWA loader to tell YouTube Music apart from a plain web video.
+          out.SourcePID = c.processIdentifier;
+        }
+        return JSON.stringify(out);
+      } catch (e) {
+        return JSON.stringify({ error: e.toString() });
+      }
+    }
+    
