@@ -96,6 +96,7 @@ struct IslandBackground: View {
     @Published var title = "粘贴歌词开始使用"
     @Published var artist = "网易云音乐 · 灵动歌词"
     @Published var lines: [LyricLine] = []
+    @Published var translations: [LyricLine] = []
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
     @Published var artworkURL: URL?
@@ -115,6 +116,13 @@ struct IslandBackground: View {
     var current: String { lines.indices.contains(currentIndex) ? lines[currentIndex].text : "等待歌词…" }
     var previous: String { currentIndex > 0 && lines.indices.contains(currentIndex - 1) ? lines[currentIndex - 1].text : "" }
     var next: String { lines.indices.contains(currentIndex + 1) ? lines[currentIndex + 1].text : "" }
+    var currentTranslation: String {
+        guard lines.indices.contains(currentIndex), !translations.isEmpty else { return "" }
+        let time = lines[currentIndex].time
+        guard let match = translations.min(by: { abs($0.time - time) < abs($1.time - time) }),
+              abs(match.time - time) < 1.5 else { return "" }
+        return match.text
+    }
     func tick() { if playing && !lines.isEmpty { elapsed += 0.25 } }
     func poll() {
         let script = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("nowplaying.jxa")
@@ -140,7 +148,7 @@ struct IslandBackground: View {
                     self.title = name; self.artist = singer
                     self.elapsed = position; self.duration = duration; self.isPlaying = active
                     self.playing = active; self.lastSample = Date()
-                    if key != self.lastKey { self.lastKey = key; self.lines = []; self.artworkURL = nil; self.fetchNetease(name: name, artist: singer); self.fetchLyrics(name: name, artist: singer, duration: duration) }
+                    if key != self.lastKey { self.lastKey = key; self.lines = []; self.translations = []; self.artworkURL = nil; self.fetchNetease(name: name, artist: singer); self.fetchLyrics(name: name, artist: singer, duration: duration) }
                 }
             } catch { }
         }
@@ -154,7 +162,7 @@ struct IslandBackground: View {
             guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let lrc = object["syncedLyrics"] as? String, !lrc.isEmpty else {
                 return
             }
-            Task { @MainActor in if self.lastKey == artist + "|" + name { self.load(lrc); self.title = name; self.artist = artist } }
+            Task { @MainActor in if self.lastKey == artist + "|" + name && self.translations.isEmpty { self.load(lrc); self.title = name; self.artist = artist } }
         }.resume()
     }
     func fetchNetease(name: String, artist: String) {
@@ -168,20 +176,26 @@ struct IslandBackground: View {
               let list = root["list"] as? [[String: Any]],
               let match = list.first(where: { ($0["track"] as? [String: Any])?["name"] as? String == name }),
               let id = match["id"] as? String,
-              let url = URL(string: "https://music.163.com/api/song/lyric?id=\(id)&lv=1") else { return }
+              let url = URL(string: "https://music.163.com/api/song/lyric?id=\(id)&lv=1&tv=1") else { return }
         if let track = match["track"] as? [String: Any], let album = track["album"] as? [String: Any],
            let artwork = album["picUrl"] as? String { artworkURL = URL(string: artwork.replacingOccurrences(of: "http://", with: "https://")) }
         URLSession.shared.dataTask(with: url) { data, _, _ in
-            guard let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let lrc = root["lrc"] as? [String: Any], let text = lrc["lyric"] as? String else { return }
-            Task { @MainActor in if self.lastKey == artist + "|" + name { self.load(text); self.title = name; self.artist = artist } }
+            guard let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let original = (root["lrc"] as? [String: Any])?["lyric"] as? String
+            let translated = (root["tlyric"] as? [String: Any])?["lyric"] as? String
+            Task { @MainActor in
+                guard self.lastKey == artist + "|" + name else { return }
+                if let original, !original.isEmpty { self.load(original) }
+                if let translated { self.translations = self.parseLines(translated) }
+                self.title = name; self.artist = artist
+            }
         }.resume()
     }
-    func load(_ raw: String) {
+    func parseLines(_ raw: String) -> [LyricLine] {
         let regex = try! NSRegularExpression(pattern: #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]([^\r\n]*)"#)
         let ns = raw as NSString
         let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
-        lines = matches.compactMap { m in
+        return matches.compactMap { m in
             guard m.numberOfRanges >= 5 else { return nil }
             let min = Double(ns.substring(with: m.range(at: 1))) ?? 0
             let sec = Double(ns.substring(with: m.range(at: 2))) ?? 0
@@ -189,6 +203,9 @@ struct IslandBackground: View {
             let text = ns.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespaces)
             return LyricLine(time: min * 60 + sec + fraction, text: text)
         }.sorted { $0.time < $1.time }
+    }
+    func load(_ raw: String) {
+        lines = parseLines(raw)
         if !lines.isEmpty { elapsed = 0; title = "已载入 \(lines.count) 行歌词"; editing = false }
     }
     func command(_ number: Int) {
@@ -241,7 +258,12 @@ struct IslandView: View {
             }.frame(width: 175, height: 110)
             VStack(alignment: .leading, spacing: 10) {
                 Text(model.previous).foregroundStyle(.white.opacity(0.42))
-                Text(model.current).fontWeight(.bold)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.current).fontWeight(.bold)
+                    if !model.currentTranslation.isEmpty {
+                        Text(model.currentTranslation).font(.system(size: 10)).foregroundStyle(.white.opacity(0.75))
+                    }
+                }
                 Text(model.next).foregroundStyle(.white.opacity(0.55))
             }.font(.system(size: 12)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -253,7 +275,11 @@ struct IslandView: View {
                 Image(systemName: "music.note").foregroundStyle(theme.colors[0])
                 VStack(alignment: .leading, spacing: 3) {
                     Text(expanded ? model.title : model.current).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    if expanded { Text(model.artist).font(.system(size: 10)).foregroundStyle(.white.opacity(0.55)).lineLimit(1) }
+                    if !expanded && !model.currentTranslation.isEmpty {
+                        Text(model.currentTranslation).font(.system(size: 10)).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                    } else if expanded {
+                        Text(model.artist).font(.system(size: 10)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 4)
                 Menu {
@@ -276,7 +302,12 @@ struct IslandView: View {
             if layoutIndex == 0 && expanded && !model.editing {
                 VStack(spacing: 8) {
                     if !model.previous.isEmpty { Text(model.previous).foregroundStyle(.white.opacity(0.38)) }
-                    Text(model.current).fontWeight(.bold).foregroundStyle(.white)
+                    VStack(spacing: 3) {
+                        Text(model.current).fontWeight(.bold).foregroundStyle(.white)
+                        if !model.currentTranslation.isEmpty {
+                            Text(model.currentTranslation).font(.system(size: 10)).foregroundStyle(.white.opacity(0.75))
+                        }
+                    }
                     if !model.next.isEmpty { Text(model.next).foregroundStyle(.white.opacity(0.55)) }
                 }.font(.system(size: 13)).lineLimit(1).padding(.horizontal, 18).padding(.bottom, 14)
             }
