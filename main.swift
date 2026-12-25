@@ -297,6 +297,9 @@ struct IslandView: View {
                 .help("背景效果")
                 if layoutIndex == 0 { Button { expanded.toggle() } label: { Image(systemName: expanded ? "chevron.up" : "chevron.down") }.buttonStyle(.plain) }
                 Button { model.editing.toggle(); expanded = true } label: { Image(systemName: "text.badge.plus") }.buttonStyle(.plain).help("粘贴 LRC 歌词")
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .help("退出歌词岛")
             }.padding(.horizontal, 18).frame(height: 58)
             if layoutIndex == 1 && !model.editing { deluxe }
             if layoutIndex == 0 && expanded && !model.editing {
